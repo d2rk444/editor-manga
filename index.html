@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Manga Converter</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: sans-serif; background: #1a1a1a; color: #eee; padding: 1rem; }
+  h1 { font-size: 18px; font-weight: 500; margin-bottom: 1rem; }
+  #drop-area {
+    border: 2px dashed #555; border-radius: 10px; padding: 2rem;
+    text-align: center; cursor: pointer; margin-bottom: 1rem;
+    transition: background 0.2s;
+  }
+  #drop-area:hover { background: #2a2a2a; }
+  .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 1rem; }
+  .ctrl label { font-size: 12px; color: #aaa; display: block; margin-bottom: 4px; }
+  .ctrl { background: #222; border-radius: 8px; padding: 10px; }
+  .ctrl input[type=range] { width: 100%; accent-color: #888; }
+  .canvases { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 1rem; }
+  .canvas-wrap p { font-size: 12px; color: #aaa; margin-bottom: 6px; }
+  canvas { width: 100%; border-radius: 8px; border: 1px solid #333; display: block; }
+  button {
+    width: 100%; padding: 10px; background: #333; border: 1px solid #555;
+    color: #eee; border-radius: 8px; cursor: pointer; font-size: 14px;
+  }
+  button:hover { background: #444; }
+  #hint { text-align: center; font-size: 13px; color: #666; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h1>Conversor Estilo Manga</h1>
+
+<div id="drop-area" onclick="document.getElementById('file-input').click()"
+  ondragover="event.preventDefault();this.style.background='#2a2a2a'"
+  ondragleave="this.style.background=''"
+  ondrop="handleDrop(event)">
+  <p style="color:#888">Arraste a imagem aqui ou clique para selecionar</p>
+  <input type="file" id="file-input" accept="image/*" style="display:none" onchange="loadImage(this.files[0])">
+</div>
+
+<div class="controls">
+  <div class="ctrl">
+    <label>Contraste: <span id="v-contrast">180</span>%</label>
+    <input type="range" id="contrast" min="50" max="400" value="180" step="1">
+  </div>
+  <div class="ctrl">
+    <label>Brilho: <span id="v-brightness">110</span>%</label>
+    <input type="range" id="brightness" min="30" max="250" value="110" step="1">
+  </div>
+  <div class="ctrl">
+    <label>Linhas (tinta): <span id="v-edges">60</span></label>
+    <input type="range" id="edges" min="0" max="100" value="60" step="1">
+  </div>
+  <div class="ctrl">
+    <label>Grão: <span id="v-grain">35</span></label>
+    <input type="range" id="grain" min="0" max="150" value="35" step="1">
+  </div>
+  <div class="ctrl">
+    <label>Halftone: <span id="v-halftone">4</span></label>
+    <input type="range" id="halftone" min="0" max="12" value="4" step="1">
+  </div>
+  <div class="ctrl">
+    <label>Tons (posterizar): <span id="v-levels">5</span></label>
+    <input type="range" id="levels" min="2" max="16" value="5" step="1">
+  </div>
+</div>
+
+<div class="canvases">
+  <div class="canvas-wrap">
+    <p>Original</p>
+    <canvas id="original-canvas"></canvas>
+  </div>
+  <div class="canvas-wrap">
+    <p>Manga</p>
+    <canvas id="output-canvas"></canvas>
+  </div>
+</div>
+
+<button id="download-btn" style="display:none" onclick="downloadImage()">⬇ Baixar imagem manga</button>
+<p id="hint">Carregue uma imagem para começar</p>
+
+<script>
+'use strict';
+
+const PREVIEW_MAX = 1100;        // preview reduzido = sliders fluidos
+let originalImg = null;
+let previewCanvas = null;        // original já reescalado p/ preview
+let rafId = null;
+
+// ---------- carregamento ----------
+function handleDrop(e) {
+  e.preventDefault();
+  document.getElementById('drop-area').style.background = '';
+  const f = e.dataTransfer.files[0];
+  if (f && f.type.startsWith('image/')) loadImage(f);
+}
+
+function loadImage(file) {
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = function() {
+    URL.revokeObjectURL(url);
+    originalImg = img;
+
+    const oc = document.getElementById('original-canvas');
+    oc.width = img.width; oc.height = img.height;
+    oc.getContext('2d').drawImage(img, 0, 0);
+
+    // pré-escala uma única vez (downscale de alta qualidade em 2 passos)
+    previewCanvas = makeScaled(img, PREVIEW_MAX);
+
+    document.getElementById('download-btn').style.display = 'block';
+    document.getElementById('hint').style.display = 'none';
+    scheduleRender();
+  };
+  img.src = url;
+}
+
+function makeScaled(img, maxDim) {
+  const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+  let w = Math.round(img.width * scale), h = Math.round(img.height * scale);
+  let src = img, sw = img.width, sh = img.height;
+  // downscale progressivo (evita aliasing em reduções grandes)
+  while (sw / 2 > w) {
+    const c = document.createElement('canvas');
+    c.width = Math.round(sw / 2); c.height = Math.round(sh / 2);
+    const cx = c.getContext('2d');
+    cx.imageSmoothingQuality = 'high';
+    cx.drawImage(src, 0, 0, c.width, c.height);
+    src = c; sw = c.width; sh = c.height;
+  }
+  const out = document.createElement('canvas');
+  out.width = w; out.height = h;
+  const ox = out.getContext('2d');
+  ox.imageSmoothingQuality = 'high';
+  ox.drawImage(src, 0, 0, w, h);
+  return out;
+}
+
+// ---------- UI ----------
+function scheduleRender() {
+  if (rafId) cancelAnimationFrame(rafId);
+  rafId = requestAnimationFrame(() => { rafId = null; renderTo(document.getElementById('output-canvas'), previewCanvas); });
+}
+
+['contrast','brightness','edges','grain','halftone','levels'].forEach(id => {
+  const el = document.getElementById(id);
+  el.addEventListener('input', () => {
+    document.getElementById('v-' + id).textContent = el.value;
+    scheduleRender();
+  });
+});
+
+function getParams() {
+  return {
+    contrast:   +document.getElementById('contrast').value,
+    brightness: +document.getElementById('brightness').value,
+    edges:      +document.getElementById('edges').value,
+    grain:      +document.getElementById('grain').value,
+    halftone:   +document.getElementById('halftone').value,
+    levels:     +document.getElementById('levels').value,
+  };
+}
+
+// ---------- pipeline ----------
+function renderTo(outCanvas, srcCanvas) {
+  if (!srcCanvas) return;
+  const p = getParams();
+  const w = srcCanvas.width, h = srcCanvas.height;
+
+  outCanvas.width = w; outCanvas.height = h;
+  const ctx = outCanvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(srcCanvas, 0, 0);
+
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+  const n = w * h;
+
+  // 1) Luminância (BT.709) em buffer separado — uma única passada
+  const gray = new Float32Array(n);
+  for (let i = 0, j = 0; i < n; i++, j += 4) {
+    gray[i] = 0.2126 * d[j] + 0.7152 * d[j + 1] + 0.0722 * d[j + 2];
+  }
+
+  // 2) Sobel sobre a luminância ORIGINAL (linhas de tinta mais limpas)
+  let edge = null;
+  if (p.edges > 0) {
+    edge = new Float32Array(n);
+    const strength = p.edges / 100;
+    for (let y = 1; y < h - 1; y++) {
+      const r0 = (y - 1) * w, r1 = y * w, r2 = (y + 1) * w;
+      for (let x = 1; x < w - 1; x++) {
+        const tl = gray[r0 + x - 1], t = gray[r0 + x], tr = gray[r0 + x + 1];
+        const l  = gray[r1 + x - 1],                  r  = gray[r1 + x + 1];
+        const bl = gray[r2 + x - 1], b = gray[r2 + x], br = gray[r2 + x + 1];
+        const gx = (tr + 2 * r + br) - (tl + 2 * l + bl);
+        const gy = (bl + 2 * b + br) - (tl + 2 * t + tr);
+        // resposta suave (sem sqrt): |gx|+|gy| é ~equivalente e mais rápido
+        const m = (Math.abs(gx) + Math.abs(gy)) * 0.25 * strength;
+        edge[r1 + x] = m > 255 ? 255 : m;
+      }
+    }
+  }
+
+  // 3) LUT de contraste/brilho + posterização (256 entradas, custo ~zero)
+  const lut = new Uint8ClampedArray(256);
+  const cf = p.contrast / 100, bf = p.brightness / 100;
+  const lv = p.levels, step = 255 / (lv - 1);
+  for (let v = 0; v < 256; v++) {
+    let t = ((v / 255 - 0.5) * cf + 0.5) * 255 * bf;     // contraste em torno do cinza médio
+    t = t < 0 ? 0 : t > 255 ? 255 : t;
+    t = Math.round(t / step) * step;                      // posterização (tons chapados de manga)
+    lut[v] = t;
+  }
+
+  // 4) Composição: tom + grão + linhas, em uma única passada de escrita
+  const grainAmt = p.grain;
+  for (let i = 0, j = 0; i < n; i++, j += 4) {
+    let v = lut[gray[i] | 0];
+    if (grainAmt > 0) {
+      v += (Math.random() - 0.5) * grainAmt;              // grão só no tom (1 canal)
+    }
+    if (edge) {
+      v -= edge[i];                                       // tinta: subtrai a borda
+    }
+    v = v < 0 ? 0 : v > 255 ? 255 : v;
+    d[j] = d[j + 1] = d[j + 2] = v;
+    d[j + 3] = 255;
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  // 5) Halftone — média por célula via downscale na GPU (O(células), não O(pixels))
+  if (p.halftone > 0) {
+    const cell = p.halftone * 4;
+    const cols = Math.ceil(w / cell), rows = Math.ceil(h / cell);
+    const tiny = document.createElement('canvas');
+    tiny.width = cols; tiny.height = rows;
+    const tctx = tiny.getContext('2d', { willReadFrequently: true });
+    tctx.imageSmoothingEnabled = true;
+    tctx.drawImage(outCanvas, 0, 0, cols, rows);          // 1 pixel = média da célula
+    const td = tctx.getImageData(0, 0, cols, rows).data;
+
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.beginPath();                                       // um único path p/ todos os pontos
+    const maxR = (cell / 2) * 0.85;
+    for (let cy = 0; cy < rows; cy++) {
+      for (let cx = 0; cx < cols; cx++) {
+        const avg = td[(cy * cols + cx) * 4];
+        const radius = (1 - avg / 255) * maxR;
+        if (radius > 0.5) {
+          const px = cx * cell + cell / 2, py = cy * cell + cell / 2;
+          ctx.moveTo(px + radius, py);
+          ctx.arc(px, py, radius, 0, Math.PI * 2);
+        }
+      }
+    }
+    ctx.fill();
+  }
+}
+
+// ---------- download em resolução total ----------
+function downloadImage() {
+  if (!originalImg) return;
+  const full = document.createElement('canvas');
+  const src = document.createElement('canvas');
+  src.width = originalImg.width; src.height = originalImg.height;
+  src.getContext('2d').drawImage(originalImg, 0, 0);
+  renderTo(full, src);                                    // reprocessa em full-res
+  full.toBlob(blob => {
+    const link = document.createElement('a');
+    link.download = 'manga-style.png';
+    link.href = URL.createObjectURL(blob);
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+  }, 'image/png');
+}
+</script>
+</body>
+</html>
